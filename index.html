@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0a0a0b">
+<title>Money</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0a0b;color:#fff;font:600 15px/1.35 ui-rounded,-apple-system,system-ui,sans-serif;padding:calc(14px + env(safe-area-inset-top)) 14px 130px}
+h1{font-size:22px;text-align:center;margin:6px 0 14px}
+h2{font-size:18px;margin:22px 4px 10px}
+button,input,select{touch-action:manipulation;-webkit-tap-highlight-color:transparent;font:inherit;color:#fff;background:#1c1d20;border:1px solid #333;border-radius:14px;padding:10px 14px}
+input,select{width:100%;margin:4px 0 10px;font-size:16px}
+.card{background:#17181a;border-radius:24px;padding:16px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.item{padding:11px 0;border-bottom:1px solid #2a2b2e;cursor:pointer}.item:last-child{border:0}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.dot{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;flex:none}
+small{display:block;color:#999;font-size:13px}
+.big{font-size:44px;font-weight:800;text-align:center}
+.mid{font-size:24px;font-weight:800}
+.center{text-align:center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.tile{border-radius:24px;padding:14px;min-height:120px;overflow-wrap:anywhere}
+.tile small{color:#ffffffaa}
+.bar{height:10px;border-radius:5px;margin:4px 0 10px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.day{border-radius:10px;min-height:52px;padding:4px 0;font-size:12px;background:#17181a}
+.day b{display:block;font-size:11px}
+.red{color:#ef5b5b}.green{color:#66d37e}
+nav{position:fixed;left:10px;right:10px;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:10px}
+nav div{flex:1;display:flex;background:#1f2023ee;border:1px solid #3a3b3e;border-radius:40px;padding:4px}
+nav button{flex:1;border:0;background:none;padding:8px 0;font-size:11px;border-radius:30px;color:#bbb}
+nav button.on{background:#000;color:#fff}
+nav .plus{flex:none;width:58px;height:58px;border-radius:50%;background:#1f2023;font-size:30px;border:1px solid #3a3b3e;color:#fff}
+dialog{background:#141518;color:#fff;border:1px solid #333;border-radius:24px;width:92vw;max-width:420px}
+</style>
+</head>
+<body>
+<main id="app"><p class="center">Loading…</p></main>
+<nav><div id="tabs"></div><button class="plus" aria-label="Add transaction" onclick="editTx()">+</button></nav>
+<div id="sync" style="position:fixed;top:4px;right:10px;font-size:11px;color:#999"></div>
+<dialog id="dlg"></dialog>
+<script>
+let KEY = localStorage.getItem('key') || '', LINK = localStorage.getItem('link') || '';
+const CATS = {Food:['#ef6f6c','🍴'],Shopping:['#67b7d1','🛍️'],Transport:['#72cac2','🚗'],Fun:['#b58fcb','🎉'],Health:['#ff4d6a','❤️'],Subscriptions:['#8f7ae5','🔁'],Other:['#999999','•'],Income:['#66d37e','💰'],'Starting balance':['#3478f6','🏦']};
+const CATLIST = ['Food: Groceries','Food: Takeaway + Snacking','Food: Eating out','Shopping: Personal','Shopping: Gifting','Shopping: Other','Transport: Fuel','Transport: Other','Fun','Health','Subscriptions','Other'];
+const main = c => c.split(':')[0];
+let sel = '';
+const TABS = {home:'🏠 Home',activity:'📋 Activity',calendar:'🗓️ Map',accounts:'🏦 Accounts',routine:'🔁 Routine'};
+let S, TX = [], tab = 'home', filter = '';
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2,'0');
+const ymd = d => d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const stamp = () => { const d = new Date(); return ymd(d)+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds()); };
+const asDate = s => new Date(s.slice(0,10)+'T12:00');
+let month = ymd(new Date()).slice(0,7);
+const money = n => (n<0?'-':'')+'$'+Math.abs(n).toLocaleString('en-AU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc = v => String(v).replace(/[&<>"']/g, c => '&#'+c.charCodeAt(0)+';');
+const uid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const sum = list => list.reduce((s,t) => s+t.amount, 0);
+const cat = c => CATS[main(c)] || CATS.Other;
+const accId = t => t.account || S.def;
+const accName = id => (S.accounts.find(a => a.id===id) || {name:'?'}).name;
+const accOptions = () => S.accounts.map(a => [a.id,a.name]);
+const inMonth = () => TX.filter(t => t.date.startsWith(month));
+const spentIn = list => list.filter(t => t.type==='expense');
+
+// Changes show on screen straight away and sync to the sheet in the background
+let queue = [], syncing = false;
+function cache() { try { localStorage.setItem('money', JSON.stringify({tx:TX,s:S})); } catch(e) {} }
+function status(text) { $('sync').textContent = text; }
+function send(change) {
+  if (change.tx) {
+    const i = TX.findIndex(t => t.id===change.tx.id);
+    if (i<0) TX.push(change.tx); else TX[i] = change.tx;
+  }
+  if (change.del) TX = TX.filter(t => t.id!==change.del);
+  $('dlg').close(); draw(); cache();
+  queue.push(change); flush();
+}
+function flush() {
+  if (syncing || !queue.length) return;
+  syncing = true; status('Saving…');
+  call(queue[0])
+    .then(() => { queue.shift(); syncing = false; status(queue.length ? 'Saving…' : ''); flush(); })
+    .catch(() => { syncing = false; status('Not saved, retrying…'); setTimeout(flush, 4000); });
+}
+// The plain-text body keeps the request simple so the browser allows it
+function call(change) {
+  return fetch(LINK, {method:'POST', body:JSON.stringify({op:'api', key:KEY, change:change})})
+    .then(r => r.json())
+    .then(r => { if (r.error) throw new Error(r.error); return r; });
+}
+function setup() {
+  const link = $('s_link').value.trim(), key = $('s_key').value.trim();
+  if (!link.startsWith('https://script.google.com/') || !key) return alert('Paste your script link and secret word.');
+  localStorage.setItem('link', LINK = link); localStorage.setItem('key', KEY = key);
+  draw(); load();
+}
+function load() {
+  if (queue.length || syncing) return;
+  call({load:true})
+    .then(r => { if (queue.length || syncing || $('dlg').open) return; TX = r.tx; S = r.settings; draw(); cache(); status(''); })
+    .catch(e => status(e.message==='Not allowed' ? 'Wrong secret word' : 'Offline'));
+}
+
+function balance(a) {
+  return TX.filter(t => t.date > a.since).reduce((b,t) => {
+    if (t.type==='opening') return b + (accId(t)===a.id ? t.amount : 0);
+    if (t.type==='transfer') return b - (accId(t)===a.id ? t.amount : 0) + (t.to===a.id ? t.amount : 0);
+    return accId(t)!==a.id ? b : b + (t.type==='income' ? t.amount : -t.amount);
+  }, a.start);
+}
+
+// One pop-up form used everywhere. Fields: [name, label, value, type or options]
+function form(title, fields, save, remove) {
+  $('dlg').innerHTML = '<h1>'+title+'</h1>' + fields.map(([n,label,v,type]) => '<label>'+label+
+    (Array.isArray(type)
+      ? '<select id="f_'+n+'">'+type.map(([val,text]) => '<option value="'+esc(val)+'"'+(val===v?' selected':'')+'>'+esc(text)+'</option>').join('')+'</select>'
+      : '<input id="f_'+n+'" type="'+(type||'text')+'" value="'+esc(v)+'"'+(type==='number'?' step="0.01" inputmode="decimal"':'')+'>')+
+    '</label>').join('') +
+    '<div class="row"><button id="no">Cancel</button>'+(remove?'<button id="rm" class="red">Delete</button>':'')+'<button id="ok" class="green">Save</button></div>';
+  $('no').onclick = () => $('dlg').close();
+  $('ok').onclick = () => { const v = {}; fields.forEach(f => v[f[0]] = $('f_'+f[0]).value.trim()); save(v); };
+  if (remove) $('rm').onclick = () => { if ($('rm').textContent==='Tap again') remove(); else $('rm').textContent = 'Tap again'; };
+  $('dlg').showModal();
+}
+
+function editTx(id) {
+  if (!S) return;
+  const t = TX.find(x => x.id===id);
+  const v = t || {type:'expense',amount:'',place:'',category:CATLIST[0],note:'',account:filter||S.def,to:'',date:stamp()};
+  form(t?'Edit transaction':'Add transaction', [
+    ['type','Type',v.type,[['expense','Expense'],['income','Income'],['transfer','Transfer'],['opening','Starting balance']]],
+    ['amount','Amount',v.amount,'number'],
+    ['place','Shop or description',v.place],
+    ['category','Category (expenses)',v.category,[...new Set(CATLIST.concat(v.category))].map(c => [c,c])],
+    ['note','Note',v.note||''],
+    ['account','Account (from)',accId(v),accOptions()],
+    ['to','To account (transfers only)',v.to||'',[['','–']].concat(accOptions())],
+    ['date','Date',v.date.slice(0,10),'date']
+  ], f => {
+    const amount = parseFloat(f.amount);
+    if (!(amount>0) || !f.date) return alert('Enter an amount and date.');
+    if (f.type==='transfer' && (!f.to || f.to===f.account)) return alert('Pick a different “To” account.');
+    const time = t && t.date.startsWith(f.date) ? t.date.slice(11) : stamp().slice(11);
+    send({tx:{id:t?t.id:uid(),type:f.type,amount:amount,place:f.place,
+      category:f.type==='expense'?f.category:f.type==='income'?'Income':f.type==='opening'?'Starting balance':'Transfer',note:f.note,
+      account:f.account,to:f.type==='transfer'?f.to:'',date:f.date+' '+time}});
+  }, t && (() => send({del:t.id})));
+}
+
+function txRow(t) {
+  const c = t.type==='transfer' ? ['#3478f6','⇄'] : cat(t.category);
+  const title = t.place || (t.type==='transfer' ? 'Transfer' : t.category);
+  const sub = t.type==='transfer' ? accName(accId(t))+' → '+accName(t.to) : t.category+' · '+accName(accId(t));
+  const sign = t.type==='income' || t.type==='opening' ? '+' : t.type==='expense' ? '-' : '';
+  return '<div class="row item" onclick="editTx(\''+esc(t.id)+'\')"><span class="dot" style="background:'+c[0]+'33">'+c[1]+'</span>'+
+    '<span class="grow">'+esc(title)+'<small>'+esc(sub)+(t.note?' · '+esc(t.note):'')+'</small></span><b class="'+(sign==='+'?'green':'')+'">'+sign+money(t.amount)+'</b></div>';
+}
+
+function monthBar() {
+  const name = asDate(month+'-01').toLocaleDateString('en-AU',{month:'long',year:'numeric'});
+  return '<div class="row"><button onclick="move(-1)">‹</button><b>'+name+'</b><button onclick="move(1)">›</button></div><br>';
+}
+function move(n) { const d = asDate(month+'-01'); d.setMonth(d.getMonth()+n); month = ymd(d).slice(0,7); draw(); }
+
+// Actual spending (solid, stops today) against an even budget pace (dashed)
+function chart(list, days, passed) {
+  let run = 0;
+  const points = [0];
+  for (let d=1; d<=passed; d++) { run += sum(list.filter(t => Number(t.date.slice(8,10))===d)); points.push(run); }
+  const top = Math.max(S.budget, run, 1)*1.05;
+  const x = d => 8+d/days*344, y = v => 140-v/top*130;
+  const gap = run - S.budget*passed/days;
+  const colour = gap>0 ? '#ef5b5b' : '#66d37e';
+  const line = points.map((v,d) => x(d)+','+y(v)).join(' ');
+  window.showDay = e => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const d = Math.max(1, Math.min(passed, Math.round(((e.clientX-box.left)/box.width*360-8)/344*days)));
+    if (passed) $('tip').textContent = 'Day '+d+': spent '+money(points[d])+', pace '+money(S.budget*d/days);
+  };
+  return '<div class="card"><b style="color:'+colour+'">'+(passed ? money(Math.abs(gap))+(gap>0?' above':' below')+' budget pace' : 'Month not started')+'</b>'+
+    '<svg viewBox="0 0 360 145" width="100%" onpointerdown="showDay(event)" onpointermove="showDay(event)" style="touch-action:pan-y">'+
+    '<line x1="8" y1="140" x2="352" y2="'+y(S.budget)+'" stroke="#777" stroke-width="2" stroke-dasharray="5 5"/>'+
+    (passed ? '<polyline points="'+line+'" fill="none" stroke="'+colour+'" stroke-width="3" stroke-linejoin="round"/><circle cx="'+x(passed)+'" cy="'+y(run)+'" r="5" fill="'+colour+'"/>' : '')+
+    '</svg><small id="tip">Solid: your spending. Dashed: budget. Touch the graph for any day.</small></div>';
+}
+
+function totalsBy(list, key) {
+  const out = {};
+  list.forEach(t => { const k = key(t); const o = out[k] || (out[k] = {name:k,total:0,count:0}); o.total += t.amount; o.count++; });
+  return Object.values(out);
+}
+function open_(view, value) { if (value!==undefined) sel = value; tab = view; draw(); scrollTo(0,0); }
+const back = (title, to) => '<div class="row"><button onclick="open_(\''+(to||'home')+'\')">‹ Back</button><h1>'+title+'</h1><span style="width:70px"></span></div>';
+const attr = v => esc(JSON.stringify(v));
+const txCard = list => '<div class="card">'+(list.map(txRow).join('') || '<small>Nothing here.</small>')+'</div>';
+function setCatBudget(name) {
+  form(name+' budget', [['b','Monthly amount',(S.budgets||{})[name]||'','number']], f => {
+    S.budgets = S.budgets || {}; S.budgets[name] = parseFloat(f.b)||0; saveSettings();
+  });
+}
+function billRows() {
+  return S.bills.slice().sort((a,b) => a.due.localeCompare(b.due)).map(b => '<div class="row item"><span class="grow" onclick="editBill(\''+b.id+'\')">'+esc(b.name)+'<small class="'+(b.due<ymd(new Date())?'red':'')+'">Due '+b.due+' · '+b.repeat+'</small></span><b>'+money(b.amount)+'</b><button onclick="payBill(\''+b.id+'\')">Paid</button></div>').join('') || '<small>No bills yet.</small>';
+}
+
+function tile(colour, label, value, note, view) {
+  return '<div onclick="open_(\''+view+'\')" class="tile" style="background:linear-gradient(150deg,'+colour+',#141414)"><small>'+label+' ›</small><div class="mid">'+value+'</div><small>'+note+'</small></div>';
+}
+
+const views = {
+  home() {
+    const list = spentIn(inMonth()), total = sum(list);
+    const [y,m] = month.split('-').map(Number), days = new Date(y,m,0).getDate();
+    const thisMonth = ymd(new Date()).slice(0,7);
+    const passed = month===thisMonth ? new Date().getDate() : month<thisMonth ? days : 0;
+    const left = days - passed, remaining = S.budget - total;
+    const ranked = totalsBy(list, t => main(t.category)).sort((a,b) => b.total-a.total);
+    const shop = totalsBy(list, t => t.place || 'Unknown').sort((a,b) => b.count-a.count || b.total-a.total)[0];
+    const biggest = list.slice().sort((a,b) => b.amount-a.amount)[0];
+    const bill = S.bills.slice().sort((a,b) => a.due.localeCompare(b.due))[0];
+    return monthBar() +
+      '<div class="big">'+money(total)+'</div><div class="center"><button onclick="setBudget()">of '+money(S.budget)+' budget ✎</button></div><br>' +
+      chart(list, days, passed) +
+      '<div class="grid center" style="grid-template-columns:1fr 1fr 1fr"><div class="'+(remaining<0?'red':'green')+'" onclick="open_(\'cats\')">'+money(remaining)+'<small>Remaining</small></div><div onclick="open_(\'calendar\')">'+money(passed?total/passed:0)+'<small>Daily average</small></div><div>'+left+'<small>Days left</small></div></div>' +
+      '<div class="card" onclick="open_(\'cats\')"><b>Category spend ›</b>'+ (ranked.map(c => '<div class="row"><span>'+esc(c.name)+'</span><span>'+money(c.total)+'</span></div><div class="bar" style="width:'+Math.max(3,c.total/ranked[0].total*100)+'%;background:'+cat(c.name)[0]+'"></div>').join('') || '<small>Nothing spent yet.</small>') + '</div>' +
+      '<div class="grid">' +
+      tile('#8a2352','Top category',ranked[0]?esc(ranked[0].name):'–',ranked[0]?money(ranked[0].total):'','cats') +
+      tile('#5d7422','Most visited',shop?esc(shop.name):'–',shop?shop.count+' times':'','shops') +
+      tile('#8a6024','Next bill',bill?money(bill.amount):'–',bill?esc(bill.name)+' · '+bill.due:'None added','bills') +
+      tile('#2c6a3b','Biggest purchase',biggest?money(biggest.amount):'–',biggest?esc(biggest.place):'','big') +
+      tile('#24647c','Safe to spend',left?money(Math.max(0,remaining)/left):'–','per day','cats') +
+      tile('#1f6b62','Projected month',money(passed?total/passed*days:0),'at this pace','calendar') +
+      '</div>';
+  },
+  cats() {
+    const list = spentIn(inMonth()), by = {};
+    totalsBy(list, t => main(t.category)).forEach(c => by[c.name] = c.total);
+    const names = [...new Set(CATLIST.map(main).concat(Object.keys(by)))].sort((a,b) => (by[b]||0)-(by[a]||0));
+    return back('Categories') + monthBar() + names.map(n => {
+      const spent = by[n]||0, limit = (S.budgets||{})[n]||0;
+      return '<div class="card" onclick="open_(\'cat\','+attr(n)+')"><div class="row"><b>'+cat(n)[1]+' '+esc(n)+'</b><b>'+money(spent)+'</b></div>'+
+        '<small class="'+(limit && spent>limit?'red':'')+'">'+(limit?'of '+money(limit)+' budget':'No budget set')+'</small>'+
+        '<div class="bar" style="width:'+(limit?Math.min(100,spent/limit*100):0)+'%;background:'+(spent>limit?'#ef5b5b':cat(n)[0])+'"></div></div>';
+    }).join('');
+  },
+  cat() {
+    const list = spentIn(inMonth()).filter(t => main(t.category)===sel).sort((a,b) => b.date.localeCompare(a.date));
+    const subs = totalsBy(list, t => t.category.split(': ')[1] || 'General').sort((a,b) => b.total-a.total);
+    return back(esc(sel),'cats') + monthBar() + '<div class="big">'+money(sum(list))+'</div><div class="center"><button onclick="setCatBudget('+attr(sel)+')">Set budget ✎</button></div><br>'+
+      '<div class="card">'+subs.map(s => '<div class="row item"><span>'+esc(s.name)+'<small>'+s.count+' purchases</small></span><b>'+money(s.total)+'</b></div>').join('')+'</div>'+txCard(list);
+  },
+  shops() {
+    const shops = totalsBy(spentIn(inMonth()), t => t.place || 'Unknown').sort((a,b) => b.count-a.count || b.total-a.total).slice(0,10);
+    return back('Top 10 visited') + monthBar() + '<div class="card">'+shops.map((s,i) => '<div class="row item" onclick="open_(\'shop\','+attr(s.name)+')"><b>'+(i+1)+'</b><span class="grow">'+esc(s.name)+'<small>'+s.count+' visits · average '+money(s.total/s.count)+'</small></span><b>'+money(s.total)+'</b></div>').join('')+'</div>';
+  },
+  shop() {
+    const list = spentIn(inMonth()).filter(t => (t.place||'Unknown')===sel).sort((a,b) => b.date.localeCompare(a.date));
+    return back(esc(sel),'shops') + monthBar() + '<div class="big">'+money(sum(list))+'</div>' + txCard(list);
+  },
+  big() {
+    return back('Top 10 purchases') + monthBar() + txCard(spentIn(inMonth()).sort((a,b) => b.amount-a.amount).slice(0,10));
+  },
+  bills() {
+    return back('Upcoming bills') + '<div class="big">'+money(sum(S.bills))+'</div><div class="center"><small>One payment of each bill</small></div><br><div class="card">'+billRows()+'</div><button onclick="editBill()">+ Add bill</button>';
+  },
+  day() {
+    const list = TX.filter(t => t.date.startsWith(sel));
+    return back(asDate(sel).toLocaleDateString('en-AU',{weekday:'long',day:'numeric',month:'long'}),'calendar') + '<div class="big">'+money(sum(spentIn(list)))+'</div>' + txCard(list);
+  },
+  activity() {
+    const list = inMonth().filter(t => !filter || accId(t)===filter || t.to===filter).sort((a,b) => b.date.localeCompare(a.date));
+    const groups = {};
+    list.forEach(t => (groups[t.date.slice(0,10)] = groups[t.date.slice(0,10)] || []).push(t));
+    return '<h1>Activity</h1>' + monthBar() +
+      '<div class="card grid center"><div>Spent<div class="mid red">'+money(sum(spentIn(list)))+'</div></div><div>Received<div class="mid green">'+money(sum(list.filter(t => t.type==='income')))+'</div></div></div>' +
+      '<select onchange="filter=this.value;draw()" aria-label="Account"><option value="">All accounts</option>'+S.accounts.map(a => '<option value="'+a.id+'"'+(a.id===filter?' selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select>' +
+      (Object.entries(groups).map(([day,items]) => '<div class="row"><h2>'+asDate(day).toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short'})+'</h2><span>-'+money(sum(spentIn(items)))+'</span></div><div class="card">'+items.map(txRow).join('')+'</div>').join('') || '<p class="center">No transactions.</p>');
+  },
+  calendar() {
+    const [y,m] = month.split('-').map(Number), days = new Date(y,m,0).getDate();
+    const offset = (new Date(y,m-1,1).getDay()+6)%7;
+    const totals = [];
+    for (let d=1;d<=days;d++) totals.push(sum(spentIn(TX.filter(t => t.date.startsWith(month+'-'+pad(d))))));
+    const perDay = S.budget/days;
+    let cells = ['M','T','W','T','F','S','S'].map(d => '<small>'+d+'</small>').join('') + '<span></span>'.repeat(offset);
+    totals.forEach((v,i) => {
+      const colour = !v ? '' : v<=perDay*0.5 ? '#245c36' : v<=perDay ? '#5d7422' : v<=perDay*2 ? '#9a6420' : '#9c3030';
+      cells += '<div class="day" onclick="open_(\'day\',\''+month+'-'+pad(i+1)+'\')"'+(colour?' style="background:'+colour+'"':'')+'>'+(i+1)+(v?'<b>$'+Math.round(v)+'</b>':'')+'</div>';
+    });
+    return '<h1>Daily spending</h1>' + monthBar() + '<div class="cal">'+cells+'</div><p><small>Daily budget '+money(perDay)+'. Dark green: under half. Olive: within budget. Orange: up to double. Red: more than double.</small></p>';
+  },
+  accounts() {
+    return '<h1>Accounts</h1><div class="card"><small>TOTAL</small><div class="big">'+money(S.accounts.reduce((s,a) => s+balance(a),0))+'</div></div><div class="card">' +
+      S.accounts.map(a => '<div class="row item"><span class="dot" style="background:#3478f633">🏦</span><span class="grow" onclick="openAcc(\''+a.id+'\')">'+esc(a.name)+'<small>'+(a.id===S.def?'Shortcut purchases · ':'')+'View transactions</small></span><b>'+money(balance(a))+'</b><button aria-label="Edit account" onclick="editAcc(\''+a.id+'\')">✎</button></div>').join('') +
+      '</div><button onclick="editAcc()">+ Add account</button>';
+  },
+  routine() {
+    const now = new Date(); now.setDate(now.getDate()-(now.getDay()+6)%7);
+    const week = ymd(now);
+    return '<h1>Routine</h1><h2>Weekly transfers</h2><div class="card">' +
+      (S.weekly.map(w => {
+        const done = TX.some(t => t.id==='w-'+w.id+'-'+week);
+        return '<div class="row item"><button aria-label="Tick off" class="'+(done?'green':'')+'" onclick="tick(\''+w.id+'\',\''+week+'\')">'+(done?'✔':'○')+'</button><span class="grow" onclick="editWeekly(\''+w.id+'\')">'+esc(accName(w.from))+' → '+esc(accName(w.to))+'<small>'+(done?'Done this week':'Due this week')+'</small></span><b>'+money(w.amount)+'</b></div>';
+      }).join('') || '<small>No transfers yet.</small>') +
+      '</div><button onclick="editWeekly()">+ Add weekly transfer</button><h2>Bills</h2><div class="card">' +
+      billRows() +
+      '</div><button onclick="editBill()">+ Add bill</button>';
+  }
+};
+
+function openAcc(id) { filter = id; tab = 'activity'; draw(); }
+const saveSettings = () => send({settings:S});
+function setBudget() {
+  form('Monthly budget', [['b','Amount',S.budget,'number']], f => { S.budget = parseFloat(f.b)||0; saveSettings(); });
+}
+function editAcc(id) {
+  const a = S.accounts.find(x => x.id===id);
+  const was = a ? balance(a).toFixed(2) : '0';
+  form(a?'Edit account':'New account', [
+    ['name','Name',a?a.name:''],
+    ['bal','Balance right now',was,'number'],
+    ['def','Use for Shortcut purchases',a&&a.id===S.def?'yes':'no',[['no','No'],['yes','Yes']]]
+  ], f => {
+    const x = a || {id:uid(),start:0,since:''};
+    x.name = f.name || 'Account';
+    if (!a || f.bal!==was) { x.start = parseFloat(f.bal)||0; x.since = stamp(); }
+    if (!a) S.accounts.push(x);
+    if (f.def==='yes') S.def = x.id;
+    saveSettings();
+  });
+}
+function editWeekly(id) {
+  const w = S.weekly.find(x => x.id===id) || {from:S.def,to:S.accounts[S.accounts.length-1].id,amount:''};
+  form('Weekly transfer', [['from','From',w.from,accOptions()],['to','To',w.to,accOptions()],['amount','Amount',w.amount,'number']], f => {
+    if (!(f.amount>0) || f.from===f.to) return alert('Enter an amount and two different accounts.');
+    Object.assign(w, {from:f.from,to:f.to,amount:Number(f.amount)});
+    if (!id) { w.id = uid(); S.weekly.push(w); }
+    saveSettings();
+  }, id && (() => { S.weekly = S.weekly.filter(x => x.id!==id); saveSettings(); }));
+}
+function tick(id, week) {
+  const w = S.weekly.find(x => x.id===id), tx = 'w-'+id+'-'+week;
+  if (TX.some(t => t.id===tx)) return send({del:tx});
+  send({tx:{id:tx,type:'transfer',amount:w.amount,place:'Weekly transfer',category:'Transfer',account:w.from,to:w.to,date:stamp()}});
+}
+function editBill(id) {
+  const b = S.bills.find(x => x.id===id) || {name:'',amount:'',due:ymd(new Date()),repeat:'monthly',account:S.def,category:'Subscriptions'};
+  form('Bill', [['name','Name',b.name],['amount','Amount',b.amount,'number'],['due','Next due',b.due,'date'],
+    ['repeat','Repeats',b.repeat,['once','weekly','fortnightly','monthly','yearly'].map(r => [r,r])],
+    ['account','Paid from',b.account,accOptions()],['category','Category',b.category||'Subscriptions',CATLIST.map(c => [c,c])]], f => {
+    if (!f.name || !(f.amount>0) || !f.due) return alert('Fill in the name, amount and date.');
+    Object.assign(b, f, {amount:Number(f.amount), day:Number(f.due.slice(8))});
+    if (!id) { b.id = uid(); S.bills.push(b); }
+    saveSettings();
+  }, id && (() => { S.bills = S.bills.filter(x => x.id!==id); saveSettings(); }));
+}
+function payBill(id) {
+  const b = S.bills.find(x => x.id===id);
+  const tx = {id:'b-'+id+'-'+b.due,type:'expense',amount:b.amount,place:b.name,category:b.category||'Subscriptions',account:b.account,date:stamp()};
+  const d = asDate(b.due);
+  if (b.repeat==='once') S.bills = S.bills.filter(x => x.id!==id);
+  else {
+    if (b.repeat==='weekly') d.setDate(d.getDate()+7);
+    else if (b.repeat==='fortnightly') d.setDate(d.getDate()+14);
+    else {
+      // Keeps the same day of the month, or the last day in shorter months
+      d.setDate(1);
+      d.setMonth(d.getMonth()+(b.repeat==='yearly'?12:1));
+      d.setDate(Math.min(b.day, new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));
+    }
+    b.due = ymd(d);
+  }
+  send({tx:tx, settings:S});
+}
+
+function draw() {
+  $('tabs').innerHTML = Object.entries(TABS).map(([k,label]) => '<button class="'+(k===tab?'on':'')+'" onclick="go(\''+k+'\')">'+label.replace(' ','<br>')+'</button>').join('');
+  if (!KEY || !LINK) {
+    $('app').innerHTML = '<h1>Set up</h1><div class="card"><label>Script link (ends in /exec)<input id="s_link" inputmode="url" autocapitalize="off"></label><label>Secret word<input id="s_key" autocapitalize="off"></label><button class="green" onclick="setup()">Connect</button></div>';
+    return;
+  }
+  if (S) $('app').innerHTML = views[tab]();
+}
+function go(k) { tab = k; if (k!=='activity') filter = ''; draw(); scrollTo(0,0); }
+try { const c = JSON.parse(localStorage.getItem('money')); if (c) { TX = c.tx; S = c.s; } } catch(e) {}
+draw();
+if (KEY && LINK) load();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && KEY && LINK) load(); });
+</script>
+</body>
+</html>
